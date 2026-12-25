@@ -1,8 +1,9 @@
 //! When the playing song's lyrics are asked for. On screen, at once. Otherwise a song
 //! skipped within a moment never asks (the lyrics service gets nothing for it), one that
 //! plays on asks after `SETTLE` of being heard so its lyrics are there when they're
-//! opened, and with the window minimized or in the tray, or paused before it started,
-//! nothing asks until the window is back or Play is pressed.
+//! opened, and so Discord shows them while the window is hidden if its card has lyrics.
+//! With the window minimized or in the tray, or paused before it started, nothing else
+//! asks until the window is back or Play is pressed.
 
 use std::time::{Duration, Instant};
 
@@ -27,7 +28,7 @@ pub struct LyricsAsk {
     pending: Option<Pending>,
     /// The song last asked for, while it's still the one wanted.
     asked: Option<Asked>,
-    /// The window was hidden last frame.
+    /// The window was hidden last frame, and the lyrics weren't wanted by Discord.
     hidden: bool,
     /// The playing song's position last frame, and when it last moved.
     moved: Option<(Duration, Instant)>,
@@ -65,6 +66,8 @@ pub struct Seen {
     pub hidden: bool,
     /// The song is heard: playing, not paused and not buffering.
     pub playing: bool,
+    /// Discord's card shows the lyrics, so they're wanted even while the window is hidden.
+    pub discord: bool,
 }
 
 /// What the app holds for the song wanted.
@@ -163,9 +166,12 @@ impl LyricsAsk {
 
     /// Every frame: the song to ask for now, or when to look again.
     pub fn poll(&mut self, now: Instant, seen: Seen) -> Due {
-        self.hidden = seen.hidden;
+        // Discord shows the lyrics while the window is out of sight: they're wanted then,
+        // and settle like one off screen. `Due::After` keeps the app waking for them.
+        let hidden = seen.hidden && !seen.discord;
+        self.hidden = hidden;
         let Some(p) = &mut self.pending else { return Due::Wait };
-        if seen.hidden {
+        if hidden {
             p.back = true;
             p.tick = None;
             return Due::Wait;
@@ -223,11 +229,11 @@ mod tests {
         Track { id: id.into(), ..Default::default() }
     }
 
-    const PLAYING: Seen = Seen { on_screen: false, hidden: false, playing: true };
-    const ON_SCREEN: Seen = Seen { on_screen: true, hidden: false, playing: true };
-    const HIDDEN: Seen = Seen { on_screen: false, hidden: true, playing: true };
+    const PLAYING: Seen = Seen { on_screen: false, hidden: false, playing: true, discord: false };
+    const ON_SCREEN: Seen = Seen { on_screen: true, hidden: false, playing: true, discord: false };
+    const HIDDEN: Seen = Seen { on_screen: false, hidden: true, playing: true, discord: false };
     /// Paused, or buffering: not heard.
-    const PAUSED: Seen = Seen { on_screen: false, hidden: false, playing: false };
+    const PAUSED: Seen = Seen { on_screen: false, hidden: false, playing: false, discord: false };
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
@@ -332,6 +338,28 @@ mod tests {
         ask.want(track("d"), Held::Nothing, t0 + ms(700_000));
         assert_eq!(ask.poll(t0 + ms(700_100), PAUSED), Due::Wait);
         assert_eq!(ask.poll(t0 + ms(701_000), PLAYING), Due::Now(track("d")));
+    }
+
+    #[test]
+    fn discord_lyrics_are_asked_for_while_the_window_is_hidden() {
+        const IN_DISCORD: Seen = Seen { discord: true, ..HIDDEN };
+        let (mut ask, t0) = (LyricsAsk::default(), Instant::now());
+        ask.poll(t0, IN_DISCORD);
+        ask.want(track("a"), Held::Nothing, t0);
+        // Hidden, but Discord shows the lyrics: they settle like one off screen, and the
+        // wait tells the app to look again even though the window draws no frames.
+        assert_eq!(ask.poll(t0, IN_DISCORD), Due::After(SETTLE));
+        assert_eq!(ask.poll(t0 + ms(100), IN_DISCORD), Due::After(ms(2400)));
+        // Paused time doesn't count while hidden either.
+        assert_eq!(ask.poll(t0 + ms(1000), Seen { playing: false, ..IN_DISCORD }), Due::Wait);
+        assert_eq!(ask.poll(t0 + ms(5000), IN_DISCORD), Due::After(ms(2400)));
+        assert_eq!(ask.poll(t0 + ms(7500), IN_DISCORD), Due::Now(track("a")));
+        assert_eq!(ask.poll(t0 + ms(9000), IN_DISCORD), Due::Wait);
+        // A song skipped while hidden never asks, as one skipped on screen.
+        ask.want(track("b"), Held::Nothing, t0 + ms(10_000));
+        assert_eq!(ask.poll(t0 + ms(10_000), IN_DISCORD), Due::After(SETTLE));
+        ask.want(track("c"), Held::Nothing, t0 + ms(11_000));
+        assert_eq!(ask.poll(t0 + ms(11_000), IN_DISCORD), Due::After(SETTLE));
     }
 
     #[test]

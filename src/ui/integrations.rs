@@ -114,6 +114,13 @@ impl App {
         }
     }
 
+    /// Whether Discord's card shows the lyric lines: Rich Presence is on, the lyrics are
+    /// on and the details aren't hidden. They're wanted even while the window is hidden
+    /// then, so the card keeps up without bringing the window back.
+    pub(super) fn discord_shows_lyrics(&self) -> bool {
+        self.discord.is_some() && self.discord_prefs.lyrics && !self.discord_prefs.hide_details
+    }
+
     /// Mirror playback into Discord. Cheap enough to run every frame: it only sends when
     /// the state would look or sound different, as on a new song, play/pause, a seek,
     /// new settings or new lyrics. The worker schedules lyric lines from there.
