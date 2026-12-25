@@ -34,6 +34,10 @@ pub(super) fn settings(app: &mut App, ui: &mut Ui) {
             setting_row(ui, crate::tr!("discord-hide-details"), Some(crate::tr!("discord-hide-details-desc")), |ui| {
                 toggle(ui, &mut prefs.hide_details, crate::tr!("discord-hide-details"));
             });
+            divider(ui);
+            setting_row(ui, crate::tr!("discord-lyrics"), Some(crate::tr!("discord-lyrics-desc")), |ui| {
+                toggle(ui, &mut prefs.lyrics, crate::tr!("discord-lyrics"));
+            });
         });
     });
     if !filtering() && shown > 0.0 && prefs != Prefs::default() {
@@ -250,7 +254,7 @@ fn preview(app: &App, ui: &mut Ui, prefs: &Prefs) {
     let (p, state) = shown(app);
     section_label(ui, crate::tr!("settings-preview"), Some(state));
     // Paused, the card is drawn as it would be kept up.
-    let card = Card::new(&p, prefs);
+    let card = preview_card(app, &p, prefs);
     let notes = notes(&p, &card, prefs);
     let name = app.account_name.as_deref().unwrap_or(crate::tr!("discord-you"));
     settings_card(ui, |ui| {
@@ -293,6 +297,22 @@ fn preview(app: &App, ui: &mut Ui, prefs: &Prefs) {
     if card.times.is_some() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
     }
+}
+
+/// The card the preview draws: with lyrics when they're on and the song (or the
+/// example) has a line to show.
+fn preview_card(app: &App, p: &Presence, prefs: &Prefs) -> Card {
+    if prefs.lyrics && !prefs.hide_details {
+        let lines = if app.playing_track().is_some() {
+            app.discord_lyric_preview(prefs)
+        } else {
+            Some((crate::tr!("discord-lyric-example").to_owned(), Some(crate::tr!("discord-lyric-example-next").to_owned())))
+        };
+        if let Some((state, next)) = lines {
+            return Card::lyrics(p, prefs, &state, next.as_deref());
+        }
+    }
+    Card::new(p, prefs)
 }
 
 /// A dim "Reset" at the right end of the heading in `rect`, brighter on hover. True when clicked.

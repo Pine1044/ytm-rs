@@ -1,0 +1,51 @@
+# Builds this fork's portable Windows app from any branch on demand (or on pushes to
+# main), with tests run first. The app lives in the zip beside a `portable.txt`
+# marker, so its data stays in an `aeri` folder next to the exe.
+name: Fork build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "site/**"
+      - "docs/**"
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: fork-windows-x64
+
+      - name: Tests
+        run: cargo test --locked
+
+      - name: Build
+        run: cargo build --release --locked
+        env:
+          YTM_LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
+          YTM_LASTFM_API_SECRET: ${{ secrets.LASTFM_API_SECRET }}
+
+      - name: Build portable zip
+        shell: pwsh
+        run: |
+          $out = "dist\aeri-fork-windows-x64"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item target\release\ytm-rs.exe, installer\portable.txt, README.md, LICENSE $out
+          Compress-Archive -Path "$out\*" -DestinationPath "dist\aeri-fork-windows-x64.zip" -Force
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: aeri-fork-windows-x64
+          path: dist/aeri-fork-windows-x64.zip
+          if-no-files-found: error

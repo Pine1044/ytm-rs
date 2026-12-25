@@ -557,6 +557,9 @@ type SourceCheck = Option<Option<Result<crate::sources::UserSource, crate::sourc
 /// never shown, and what came of it (`None` while it runs).
 type SourceTest = Option<(String, Option<Result<(), crate::sources::AddError>>)>;
 type PickedCover = (String, anyhow::Result<Vec<u8>>);
+/// What a cached Discord lyric plan was cut from: the song, its lyrics source, the
+/// song's length and a digest of the lines.
+type DiscordPlanKey = (String, crate::lyrics::Provider, i64, u64);
 
 pub struct App {
     backend: Backend,
@@ -567,8 +570,11 @@ pub struct App {
     awake: Option<crate::awake::Awake>,
     discord: Option<crate::discord::Discord>,
     discord_enabled: bool,
-    /// Last state sent to Discord, to send only real changes.
-    discord_sent: Option<crate::discord::Card>,
+    /// Last state sent to Discord and when, to send only real changes.
+    discord_sent: Option<(crate::discord::Desired, std::time::Instant)>,
+    /// The current song's synced lyrics cut for Discord's planner, kept until the
+    /// song, source, timing or length changes.
+    discord_lyric_plan: Option<(DiscordPlanKey, Option<std::sync::Arc<crate::discord_plan::LyricsPlan>>)>,
     /// How the card looks: Settings › Connections › Discord.
     discord_prefs: crate::discord::Prefs,
     /// Artists' pictures for the card's badge, by artist id; `None` while asked or when
@@ -1470,6 +1476,7 @@ impl App {
             discord: discord_enabled.then(crate::discord::Discord::spawn).flatten(),
             discord_enabled,
             discord_sent: None,
+            discord_lyric_plan: None,
             discord_prefs: get("discord").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             artist_pics: HashMap::new(),
             remote: crate::remote::Remote::new(),
@@ -4054,12 +4061,11 @@ mod art_handover_tests {
     }
 }
 
-/// Whether this is the installed or the portable app, or the .deb, the .rpm, the Arch
-/// package or a Flatpak (which only say a new version is out): updates only apply there.
-/// It can't change while running, and the check touches the disk, so it runs once.
+/// Whether this build may update itself from upstream releases. This fork carries the
+/// Discord lyrics card, which upstream Aeri doesn't have, so an update would replace it
+/// with the upstream build: it never updates itself.
 fn updatable() -> bool {
-    static UPDATABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *UPDATABLE.get_or_init(|| crate::update::installed() || crate::update::portable_dir().is_some() || crate::update::packaged())
+    false
 }
 
 pub fn fmt_time(secs: u32) -> String {

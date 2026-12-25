@@ -43,3 +43,7 @@ discord-preview-paused = The card is hidden while paused. Turn on Show when paus
 discord-preview-buttons = Only others see the buttons.
 discord-listening-to = Listening to { $name }
 discord-listen-on-youtube = Listen on YouTube Music
+discord-lyrics = Show lyrics
+discord-lyrics-desc = Puts the line being sung in the card's second line, with the song and artist above it and the next line on the artwork. Needs synced lyrics for the song; plain lyrics stay off Discord.
+discord-lyric-example = And the lyric being sung goes here
+discord-lyric-example-next = The next line goes on the artwork

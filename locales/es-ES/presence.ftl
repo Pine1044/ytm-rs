@@ -43,3 +43,7 @@ discord-preview-paused = La tarjeta se oculta en pausa. Activa «Mostrar en paus
 discord-preview-buttons = Solo los demás ven los botones.
 discord-listening-to = Escuchando { $name }
 discord-listen-on-youtube = Escuchar en YouTube Music
+discord-lyrics = Mostrar letras
+discord-lyrics-desc = Pone en la segunda línea de la tarjeta la línea que se canta, con la canción y el artista arriba y la siguiente línea sobre la portada. Necesita letras sincronizadas para la canción; las letras sin sincronizar no se muestran en Discord.
+discord-lyric-example = Y aquí va la línea que se canta
+discord-lyric-example-next = La siguiente línea va sobre la portada

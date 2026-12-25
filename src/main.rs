@@ -29,6 +29,7 @@ mod covers;
 mod deeplink;
 mod destination;
 mod discord;
+mod discord_plan;
 mod elsewhere;
 #[cfg(target_os = "macos")]
 mod dock_icon;

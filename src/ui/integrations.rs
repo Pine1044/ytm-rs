@@ -48,34 +48,100 @@ impl App {
         })
     }
 
+    /// The full state Discord's worker needs: what's playing and how the card looks,
+    /// plus the chosen synced lyrics (cut for the planner, cached for the song) and
+    /// where the lyric clock is now.
+    fn discord_desired(&mut self, presence: crate::discord::Presence, prefs: crate::discord::Prefs) -> crate::discord::Desired {
+        let playing = !presence.paused;
+        let speed = (self.audio.status.speed() as f64).max(0.1);
+        let duration_ms = self.audio.status.duration_ms.load(Ordering::Relaxed) as i64;
+        let mut lyrics = None;
+        let mut lyric_ms = 0.0;
+        if prefs.lyrics && !prefs.hide_details
+            && let Some((id, set)) = self.lyrics.as_ref()
+            && let Some(chosen) = self.lyric_prefs.choose(id, set)
+            && let Some(l) = set.get(chosen)
+            && l.sync != crate::lyrics::Sync::None
+        {
+            let key = lyric_plan_key(id, chosen, duration_ms, l);
+            let plan = match self.discord_lyric_plan.as_ref().filter(|(k, _)| *k == key) {
+                Some((_, p)) => p.clone(),
+                None => {
+                    let p = crate::discord_plan::from_lyrics(l, duration_ms).map(std::sync::Arc::new);
+                    self.discord_lyric_plan = Some((key, p.clone()));
+                    p
+                }
+            };
+            if let Some(plan) = plan {
+                let pos = self.audio.status.position_smooth().as_secs_f64() - self.audio.status.lyric_latency().as_secs_f64();
+                let off = self.lyric_prefs.offset(id, l.provider, l.sync == crate::lyrics::Sync::Word);
+                lyric_ms = (pos - off) * 1000.0;
+                lyrics = Some(plan);
+            }
+        }
+        crate::discord::Desired { presence, prefs, lyrics, lyric_ms, playing, speed }
+    }
+
+    /// The line being sung and the next one, as the settings preview shows them in
+    /// the card: only with lyrics on and a synced source for the current song.
+    pub(super) fn discord_lyric_preview(&self, prefs: &crate::discord::Prefs) -> Option<(String, Option<String>)> {
+        if !prefs.lyrics || prefs.hide_details {
+            return None;
+        }
+        let (id, set) = self.lyrics.as_ref()?;
+        let chosen = self.lyric_prefs.choose(id, set)?;
+        let l = set.get(chosen)?;
+        if l.sync == crate::lyrics::Sync::None {
+            return None;
+        }
+        let pos = self.audio.status.position_smooth().as_secs_f64() - self.audio.status.lyric_latency().as_secs_f64();
+        let t = (pos - self.lyric_prefs.offset(id, l.provider, l.sync == crate::lyrics::Sync::Word)) * 1000.0;
+        let vocals: Vec<(f64, f64, &str)> = l
+            .lines
+            .iter()
+            .filter(|line| !line.instrumental && !line.text.trim().is_empty())
+            .map(|line| (f64::from(line.start), f64::from(line.start + line.dur), line.text.trim()))
+            .collect();
+        let idle = || (crate::discord_plan::IDLE.to_owned(), vocals.iter().find(|&&(s, _, _)| s > t).map(|v| v.2.to_owned()));
+        let Some(i) = vocals.iter().rposition(|&(s, _, _)| s <= t) else {
+            return Some(idle());
+        };
+        let until = vocals.get(i + 1).map_or(vocals[i].1.max(vocals[i].0 + 5000.0), |n| n.0);
+        if t < until {
+            Some((vocals[i].2.to_owned(), vocals.get(i + 1).map(|n| n.2.to_owned())))
+        } else {
+            Some(idle())
+        }
+    }
+
     /// Mirror playback into Discord. Cheap enough to run every frame: it only sends when
-    /// the card would look different, as on a new song, play/pause, a seek or new settings.
+    /// the state would look or sound different, as on a new song, play/pause, a seek,
+    /// new settings or new lyrics. The worker schedules lyric lines from there.
     pub(super) fn sync_discord(&mut self, ctx: &egui::Context) {
         if self.discord.is_none() {
             return;
         }
         self.want_artist_pic();
-        let Some(d) = &self.discord else { return };
         // A name is sent once it's typed, not a letter at a time: Discord limits how often
         // the card may change.
         let typing = ctx.memory(|m| m.has_focus(super::presence::name_id()));
-        let prefs = &self.discord_prefs;
-        let typed;
         let prefs = if typing {
-            let name = self.discord_sent.as_ref().and_then(|c| c.name.clone()).unwrap_or_default();
-            typed = crate::discord::Prefs { app_name: name, ..prefs.clone() };
-            &typed
+            let name = self.discord_sent.as_ref().map(|(d, _)| d.prefs.app_name.clone()).unwrap_or_default();
+            crate::discord::Prefs { app_name: name, ..self.discord_prefs.clone() }
         } else {
-            prefs
+            self.discord_prefs.clone()
         };
-        let want = self.discord_presence().filter(|p| !p.paused || prefs.when_paused).map(|p| crate::discord::Card::new(&p, prefs));
-        let same = match (&want, &self.discord_sent) {
-            (Some(a), Some(b)) => a.same(b),
-            (a, b) => a.is_none() && b.is_none(),
+        let want = self.discord_presence().map(|p| self.discord_desired(p, prefs));
+        let changed = match (&want, &self.discord_sent) {
+            (None, None) => false,
+            (Some(w), Some((sent, at))) => !w.same(sent, at.elapsed()),
+            _ => true,
         };
-        if !same {
-            d.set(want.clone());
-            self.discord_sent = want;
+        if changed {
+            if let Some(d) = &self.discord {
+                d.set(want.clone());
+            }
+            self.discord_sent = want.map(|w| (w, std::time::Instant::now()));
         }
     }
 
@@ -733,6 +799,26 @@ impl App {
 }
 
 /// "Title – Artist" for a song, the app's name without one.
+/// What a cached planner plan was made from: the song, its lyrics source, the song's
+/// length and a digest of the lines (so a reloaded or retimed source builds afresh).
+fn lyric_plan_key(
+    id: &str,
+    provider: crate::lyrics::Provider,
+    duration_ms: i64,
+    l: &crate::lyrics::Lyrics,
+) -> super::DiscordPlanKey {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (l.sync == crate::lyrics::Sync::Word).hash(&mut h);
+    for line in &l.lines {
+        line.start.hash(&mut h);
+        line.dur.hash(&mut h);
+        line.instrumental.hash(&mut h);
+        line.text.hash(&mut h);
+    }
+    (id.to_owned(), provider, duration_ms, h.finish())
+}
+
 fn window_title(song: Option<(&str, String)>) -> String {
     match song {
         Some((title, artist)) if !artist.is_empty() => format!("{title} – {artist}"),
